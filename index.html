@@ -98,7 +98,7 @@
       <div class="sub-info" id="subInfo">1/703 · 鴉科</div>
     </div>
     <div class="right-info">
-      <button class="pill-btn" id="openSearchBtn">🔍 名錄</button>
+      <button class="pill-btn" id="openSearchBtn">🔍 名錄 v2</button>
     </div>
   </div>
 
@@ -106,7 +106,7 @@
     <div class="status-badge" id="statusBadge">點擊播放野外真實錄音</div>
     <button class="play-circle" id="playBtn">▶</button>
     <div class="rec-meta" id="recMeta">
-      資料來源：Xeno-canto 全球開源鳥音庫
+      資料來源：iNaturalist 全球野外鳥音庫 (免 Key 直連)
       <small>優先搜尋臺灣在地錄音，可按下方「離線收藏」存進手機</small>
     </div>
     <div class="action-row">
@@ -150,7 +150,6 @@ let currentIdx = Math.max(0, TW_BIRDS.findIndex(b => b[0] === "臺灣藍鵲"));
 let recordings = [];
 let recIdx = 0;
 let audio = new Audio();
-audio.crossOrigin = "anonymous";
 
 const elName = document.getElementById("birdName");
 const elTag = document.getElementById("birdTag");
@@ -187,14 +186,14 @@ async function loadRecordings(autoPlay = true) {
   recIdx = 0;
 
   // 若已離線收藏，優先檢查本地快取（斷網也能直接播）
-  if (savedMap[sci] && (!navigator.onLine || true)) {
+  if (savedMap[sci]) {
     try {
       const cache = await caches.open(AUDIO_CACHE);
       const cachedRes = await cache.match(savedMap[sci].url);
       if (cachedRes) {
         const blob = await cachedRes.blob();
         const blobUrl = URL.createObjectURL(blob);
-        recordings = [{ file: blobUrl, origUrl: savedMap[sci].url, loc: savedMap[sci].loc, rec: savedMap[sci].rec, type: savedMap[sci].type, offline: true }];
+        recordings = [{ file: blobUrl, origUrl: savedMap[sci].url, loc: savedMap[sci].loc, rec: savedMap[sci].rec, q: "離線", offline: true }];
         setStatus("已載入離線收藏錄音", "offline");
         elMeta.innerHTML = `📍 ${savedMap[sci].loc}<small>錄音者：${savedMap[sci].rec} (離線模式可用)</small>`;
         if (autoPlay) playCurrentRec();
@@ -209,39 +208,62 @@ async function loadRecordings(autoPlay = true) {
     return;
   }
 
-  setStatus("正在搜尋 Xeno-canto 臺灣錄音...", "");
+  setStatus("正在搜尋臺灣野外真實錄音...", "");
   elPlay.classList.add("loading");
   try {
-    // 優先搜尋臺灣錄音，沒有再搜全球同種
-    let res = await fetch(`https://xeno-canto.org/api/2/recordings?query=${encodeURIComponent(sci + ' cnt:Taiwan')}`);
+    // 使用 iNaturalist 公開 API (免 Key、支援瀏覽器直連)，優先搜尋臺灣(place_id=7887)
+    let url = `https://api.inaturalist.org/v1/observations?taxon_name=${encodeURIComponent(sci)}&sounds=true&place_id=7887&per_page=10&order_by=votes`;
+    let res = await fetch(url);
     let data = await res.json();
-    if (!data.recordings || data.recordings.length === 0) {
-      res = await fetch(`https://xeno-canto.org/api/2/recordings?query=${encodeURIComponent(sci)}`);
+
+    // 若臺灣尚無錄音，自動改搜全球同種錄音
+    if (!data.results || data.results.length === 0) {
+      url = `https://api.inaturalist.org/v1/observations?taxon_name=${encodeURIComponent(sci)}&sounds=true&per_page=10&order_by=votes`;
+      res = await fetch(url);
       data = await res.json();
     }
+
     elPlay.classList.remove("loading");
-    if (!data.recordings || data.recordings.length === 0) {
+    const parsed = [];
+    if (data.results) {
+      for (const obs of data.results) {
+        if (!obs.sounds || obs.sounds.length === 0) continue;
+        for (const s of obs.sounds) {
+          if (s.file_url) {
+            parsed.push({
+              file: s.file_url,
+              loc: obs.place_guess || "野外錄音",
+              rec: (obs.user && (obs.user.name || obs.user.login)) || "自然觀察者",
+              q: obs.quality_grade === "research" ? "研究級" : "一般",
+              type: "野外鳴叫"
+            });
+          }
+        }
+      }
+    }
+
+    if (parsed.length === 0) {
       setStatus("資料庫尚無此鳥錄音", "err");
-      elMeta.innerHTML = "Xeno-canto 目前查無此物種錄音";
+      elMeta.innerHTML = "iNaturalist 目前查無此物種音檔";
       return;
     }
-    // 依音質 A > B > C 排序，取前 8 段
-    recordings = data.recordings.sort((a, c) => (a.q || "Z").localeCompare(c.q || "Z")).slice(0, 8);
+
+    recordings = parsed.slice(0, 10);
     showRecMeta();
     if (autoPlay) playCurrentRec();
   } catch (err) {
     elPlay.classList.remove("loading");
     setStatus("連線失敗，請稍後再試", "err");
-    elMeta.innerHTML = "無法連線至 Xeno-canto 伺服器";
+    elMeta.innerHTML = "無法連線至音訊資料庫";
   }
 }
 
 function showRecMeta() {
   const r = recordings[recIdx];
   if (!r) return;
-  const loc = `${r.cnt || ""} ${r.loc || ""}`.trim() || "野外錄音";
-  setStatus(`共找到 ${recordings.length} 段錄音 (第 ${recIdx + 1} 段 · 音質 ${r.q || "-"})`, "ok");
-  elMeta.innerHTML = `📍 ${loc}<small>類型：${r.type || "鳴叫"} · 錄音者：${r.rec || "未知"}</small>`;
+  const loc = r.loc || "野外錄音";
+  setStatus(`共找到 ${recordings.length} 段錄音 (第 ${recIdx + 1} 段 · ${r.q || "-"})`, "ok");
+  elMeta.innerHTML = `📍 ${loc}<small>來源：iNaturalist · 錄音者：${r.rec || "未知"}</small>`;
 }
 
 function playCurrentRec() {
@@ -286,7 +308,7 @@ elSave.onclick = async () => {
   try {
     const cache = await caches.open(AUDIO_CACHE);
     await cache.add(url);
-    savedMap[sci] = { url, loc: `${r.cnt || ""} ${r.loc || ""}`.trim(), rec: r.rec || "未知", type: r.type || "" };
+    savedMap[sci] = { url, loc: r.loc || "野外錄音", rec: r.rec || "未知", type: r.type || "" };
     localStorage.setItem(SAVED_KEY, JSON.stringify(savedMap));
     updateHeader();
     setStatus("已下載！沒訊號也能聽這隻鳥", "offline");
